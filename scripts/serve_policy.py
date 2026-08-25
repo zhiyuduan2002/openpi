@@ -18,6 +18,8 @@ class EnvMode(enum.Enum):
     ALOHA_SIM = "aloha_sim"
     DROID = "droid"
     LIBERO = "libero"
+    GENIE_G2 = "genie_g2"
+    GENIE_G2_GRIPPERS = "genie_g2_grippers"
 
 
 @dataclasses.dataclass
@@ -72,6 +74,14 @@ DEFAULT_CHECKPOINT: dict[EnvMode, Checkpoint] = {
     EnvMode.LIBERO: Checkpoint(
         config="pi05_libero",
         dir="gs://openpi-assets/checkpoints/pi05_libero",
+    ),
+    EnvMode.GENIE_G2: Checkpoint(
+        config="pi05_genie_g2_finetune",
+        dir="./checkpoints/pi05_genie_g2_finetune",
+    ),
+    EnvMode.GENIE_G2_GRIPPERS: Checkpoint(
+        config="pi05_genie_g2_dual_grippers_finetune",
+        dir="./checkpoints/pi05_genie_g2_dual_grippers_finetune",
     ),
 }
 
