@@ -19,10 +19,14 @@ import openpi.models.pi0_fast as pi0_fast
 import openpi.models.tokenizer as _tokenizer
 import openpi.policies.aloha_policy as aloha_policy
 import openpi.policies.droid_policy as droid_policy
+import openpi.policies.genie_g2_dual_grippers_policy as genie_g2_grippers_policy
+import openpi.policies.genie_g2_dual_hands_policy as genie_g2_policy
+import openpi.policies.lerobot_example_policy as lerobot_example_policy
 import openpi.policies.libero_policy as libero_policy
 import openpi.shared.download as _download
 import openpi.shared.normalize as _normalize
 import openpi.training.droid_rlds_dataset as droid_rlds_dataset
+import openpi.training.dzy_training as dzy_training
 import openpi.training.misc.polaris_config as polaris_config
 import openpi.training.misc.roboarena_config as roboarena_config
 import openpi.training.optimizer as _optimizer
@@ -96,6 +100,11 @@ class DataConfig:
     action_space: droid_rlds_dataset.DroidActionSpace | None = None
     # List of datasets to sample from: name, version, weight, and optionally filter_dict_path
     datasets: Sequence[droid_rlds_dataset.RLDSDataset] = ()
+
+    # Local root of the LeRobot dataset. If None, the default LeRobot cache location is used.
+    lerobot_root: str | None = None
+    # RECAP sidecar labels. Disabled by default so the upstream data path is unchanged.
+    sidecar: dzy_training.SidecarConfig = dataclasses.field(default_factory=dzy_training.SidecarConfig)
 
 
 class GroupFactory(Protocol):
@@ -463,6 +472,157 @@ class LeRobotDROIDDataConfig(DataConfigFactory):
 
 
 @dataclasses.dataclass(frozen=True)
+class LeRobotGenieG2DataConfig(DataConfigFactory):
+    """
+    配置精灵G2双手 LeRobot 数据在训练和推理前后的字段映射与动作变换。
+    """
+
+    extra_delta_transform: bool = False
+    default_prompt: str | None = None
+
+    @override
+    def create(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
+        repack_transform = _transforms.Group(
+            inputs=[
+                _transforms.RepackTransform(
+                    {
+                        "observation/base_image": "base_image",
+                        "observation/left_image": "left_image",
+                        "observation/right_image": "right_image",
+                        "observation/state": "state",
+                        "actions": "actions",
+                        "prompt": "prompt",
+                    }
+                )
+            ]
+        )
+
+        data_transforms = _transforms.Group(
+            inputs=[genie_g2_policy.GenieG2Inputs(model_type=model_config.model_type)],
+            outputs=[genie_g2_policy.GenieG2Outputs()],
+        )
+
+        if self.extra_delta_transform:
+            # 状态/动作顺序约定为：左臂 7 维、左手 6 维、右臂 7 维、右手 6 维。
+            # pi0.5 使用增量关节动作，手部 6 维仍保持绝对值。
+            delta_action_mask = _transforms.make_bool_mask(7, -6, 7, -6)
+            data_transforms = data_transforms.push(
+                inputs=[_transforms.DeltaActions(delta_action_mask)],
+                outputs=[_transforms.AbsoluteActions(delta_action_mask)],
+            )
+
+        model_transforms = ModelTransformFactory(default_prompt=self.default_prompt)(model_config)
+
+        return dataclasses.replace(
+            self.create_base_config(assets_dirs, model_config),
+            repack_transforms=repack_transform,
+            data_transforms=data_transforms,
+            model_transforms=model_transforms,
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class LeRobotGenieG2GrippersDataConfig(DataConfigFactory):
+    """
+    配置精灵G2双夹爪 LeRobot 数据在训练和推理前后的字段映射与动作变换。
+    """
+
+    extra_delta_transform: bool = False
+    default_prompt: str | None = None
+
+    @override
+    def create(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
+        repack_transform = _transforms.Group(
+            inputs=[
+                _transforms.RepackTransform(
+                    {
+                        "observation/base_image": "base_image",
+                        "observation/left_image": "left_image",
+                        "observation/right_image": "right_image",
+                        "observation/state": "state",
+                        "actions": "actions",
+                        "prompt": "prompt",
+                    }
+                )
+            ]
+        )
+
+        data_transforms = _transforms.Group(
+            inputs=[genie_g2_grippers_policy.GenieG2Inputs(model_type=model_config.model_type)],
+            outputs=[genie_g2_grippers_policy.GenieG2Outputs()],
+        )
+
+        if self.extra_delta_transform:
+            # 状态/动作顺序约定为：左臂 7 维、左夹爪 1 维、右臂 7 维、右夹爪 1 维。
+            # pi0.5 使用增量关节动作，夹爪 1 维仍保持绝对值。
+            delta_action_mask = _transforms.make_bool_mask(7, -1, 7, -1)
+            data_transforms = data_transforms.push(
+                inputs=[_transforms.DeltaActions(delta_action_mask)],
+                outputs=[_transforms.AbsoluteActions(delta_action_mask)],
+            )
+
+        model_transforms = ModelTransformFactory(default_prompt=self.default_prompt)(model_config)
+
+        return dataclasses.replace(
+            self.create_base_config(assets_dirs, model_config),
+            repack_transforms=repack_transform,
+            data_transforms=data_transforms,
+            model_transforms=model_transforms,
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class LeRobotExampleDataConfig(DataConfigFactory):
+    """
+    配置通用 LeRobot 示例数据在训练和推理前后的字段映射与动作变换。
+    """
+
+    extra_delta_transform: bool = False
+    default_prompt: str | None = None
+
+    @override
+    def create(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
+        repack_transform = _transforms.Group(
+            inputs=[
+                _transforms.RepackTransform(
+                    {
+                        "observation/base_image": "observation.images.cam_high",
+                        "observation/left_image": "observation.images.cam_left_wrist",
+                        "observation/right_image": "observation.images.cam_right_wrist",
+                        "observation/state": "observation.state",
+                        "actions": "action",
+                        "prompt": "prompt",
+                    }
+                )
+            ]
+        )
+
+        data_transforms = _transforms.Group(
+            inputs=[lerobot_example_policy.LeRobotExampleInputs(model_type=model_config.model_type)],
+            outputs=[lerobot_example_policy.LeRobotExampleOutputs()],
+        )
+
+        if self.extra_delta_transform:
+            # 状态/动作顺序约定为：左臂 7 维、右臂 7 维、头部 2 维、左右夹爪 2 维。
+            # pi0.5 使用增量关节动作，左右夹爪仍保持绝对值。
+            delta_action_mask = _transforms.make_bool_mask(7, 7, 2, -2)
+            data_transforms = data_transforms.push(
+                inputs=[_transforms.DeltaActions(delta_action_mask)],
+                outputs=[_transforms.AbsoluteActions(delta_action_mask)],
+            )
+
+        model_transforms = ModelTransformFactory(default_prompt=self.default_prompt)(model_config)
+
+        return dataclasses.replace(
+            self.create_base_config(assets_dirs, model_config),
+            repack_transforms=repack_transform,
+            data_transforms=data_transforms,
+            model_transforms=model_transforms,
+            action_sequence_keys=("action",),
+        )
+
+
+@dataclasses.dataclass(frozen=True)
 class TrainConfig:
     # Name of the config. Must be unique. Will be used to reference this config.
     name: tyro.conf.Suppress[str]
@@ -533,6 +693,13 @@ class TrainConfig:
     # eg. if total device is 4 and fsdp devices is 2; then the model will shard to 2 devices and run
     # data parallel between 2 groups of devices.
     fsdp_devices: int = 1
+
+    # Sample-level RL token loss weighting. Disabled by default.
+    rl_token: dzy_training.RLTokenConfig = dataclasses.field(default_factory=dzy_training.RLTokenConfig)
+    # VLM / action-expert parameter freezing. Disabled by default.
+    knowledge_insulation: dzy_training.KnowledgeInsulationConfig = dataclasses.field(
+        default_factory=dzy_training.KnowledgeInsulationConfig
+    )
 
     @property
     def assets_dirs(self) -> pathlib.Path:
@@ -968,6 +1135,251 @@ _CONFIGS = [
     # RoboArena & PolaRiS configs.
     *roboarena_config.get_roboarena_configs(),
     *polaris_config.get_polaris_configs(),
+    TrainConfig(
+        name="debug_pi05_rtc",
+        model=pi0_config.Pi0Config(
+            pi05=True,
+            paligemma_variant="dummy",
+            action_expert_variant="dummy",
+            rtc_training=pi0_config.RTCTrainingConfig(
+                enabled=True,
+                min_prefix_steps=0,
+                max_prefix_steps=25,
+                execution_horizon=25,
+            ),
+        ),
+        data=FakeDataConfig(),
+        batch_size=2,
+        num_train_steps=10,
+        overwrite=True,
+        exp_name="debug_pi05_rtc",
+        wandb_enabled=False,
+    ),
+    TrainConfig(
+        name="pi05_genie_g2_finetune",
+        model=pi0_config.Pi0Config(pi05=True),
+        data=LeRobotGenieG2DataConfig(
+            repo_id="duanzhiyu/genie_g2_dual_hands_take_box_13_26d",
+            base_config=DataConfig(
+                lerobot_root="/data/duanzhiyu/openpi/data/lerobot/duanzhiyu/genie_g2_dual_hands_take_box_13_26d",
+                prompt_from_task=True,
+            ),
+            default_prompt="Pick up the black box on the table with both hands, hold it briefly, then put the box down.",
+            extra_delta_transform=True,
+        ),
+        # 本地 pi05_base 是 PyTorch safetensors 格式，使用 train_pytorch.py 时从这里加载。
+        weight_loader=weight_loaders.NoOpWeightLoader(),
+        pytorch_weight_path="/data/duanzhiyu/openpi/checkpoints/pi05_base",
+        num_train_steps=10_000,
+    ),
+    # 我加的关于精灵G2双手动作适配 pi05_pytorch_pi05_rtc 的版本
+    TrainConfig(
+        name="pi05_genie_g2_finetune_rtc",
+        model=pi0_config.Pi0Config(
+            pi05=True,
+            rtc_training=pi0_config.RTCTrainingConfig(
+                enabled=True,
+                min_prefix_steps=0,
+                max_prefix_steps=25,
+                execution_horizon=25,
+            ),
+        ),
+        data=LeRobotGenieG2DataConfig(
+            repo_id="duanzhiyu/genie_g2_dual_hands_take_box_13_26d",
+            assets=AssetsConfig(assets_dir="./assets/pi05_genie_g2_finetune"),
+            base_config=DataConfig(
+                lerobot_root="/data/duanzhiyu/openpi/data/lerobot/duanzhiyu/genie_g2_dual_hands_take_box_13_26d",
+                prompt_from_task=True,
+            ),
+            default_prompt="Pick up the black box on the table with both hands, hold it briefly, then put the box down.",
+            extra_delta_transform=True,
+        ),
+        # RTC 训练使用 H=50、执行区间 s=25，并在 [0, 25] 内随机采样推理延迟 d，满足 d <= H - s。
+        weight_loader=weight_loaders.NoOpWeightLoader(),
+        pytorch_weight_path="/data/duanzhiyu/openpi/checkpoints/pi05_base",
+        num_train_steps=10_000,
+    ),
+    TrainConfig(
+        name="pi05_genie_g2_finetune_rtc",
+        model=pi0_config.Pi0Config(
+            pi05=True,
+            rtc_training=pi0_config.RTCTrainingConfig(
+                enabled=True,
+                min_prefix_steps=0,
+                max_prefix_steps=25,
+                execution_horizon=25,
+            ),
+        ),
+        data=LeRobotGenieG2DataConfig(
+            repo_id="duanzhiyu/genie_g2_dual_hands_take_box_13_26d",
+            assets=AssetsConfig(assets_dir="./assets/pi05_genie_g2_finetune"),
+            base_config=DataConfig(
+                lerobot_root="/data/duanzhiyu/openpi/data/lerobot/duanzhiyu/genie_g2_dual_hands_take_box_13_26d",
+                prompt_from_task=True,
+            ),
+            default_prompt="Pick up the black box on the table with both hands, hold it briefly, then put the box down.",
+            extra_delta_transform=True,
+        ),
+        # RTC 训练使用 H=50、执行区间 s=25，并在 [0, 25] 内随机采样推理延迟 d，满足 d <= H - s。
+        weight_loader=weight_loaders.NoOpWeightLoader(),
+        pytorch_weight_path="/data/duanzhiyu/openpi/checkpoints/pi05_base",
+        num_train_steps=10_000,
+    ),
+    TrainConfig(
+        name="pi05_genie_g2_dual_grippers_finetune",
+        model=pi0_config.Pi0Config(pi05=True),
+        data=LeRobotGenieG2GrippersDataConfig(
+            repo_id="duanzhiyu/genie_g2_dual_grippers_take_box_13_16d",
+            base_config=DataConfig(
+                lerobot_root="/data/duanzhiyu/openpi/data/lerobot/duanzhiyu/genie_g2_dual_grippers_take_box_13_16d",
+                prompt_from_task=True,
+            ),
+            default_prompt="Pick up the black box on the table with both hands, hold it briefly, then put the box down.",
+            extra_delta_transform=True,
+        ),
+        # 本地 pi05_base 是 PyTorch safetensors 格式，使用 train_pytorch.py 时从这里加载。
+        weight_loader=weight_loaders.NoOpWeightLoader(),
+        pytorch_weight_path="/data/duanzhiyu/openpi/checkpoints/pi05_base",
+        num_train_steps=10_000,
+    ),
+    # 我加的关于精灵G2加爪动作适配 pi05_pytorch_pi05_rtc 的版本
+    TrainConfig(
+        name="pi05_genie_g2_dual_grippers_finetune_rtc",
+        model=pi0_config.Pi0Config(
+            pi05=True,
+            rtc_training=pi0_config.RTCTrainingConfig(
+                enabled=True,
+                min_prefix_steps=0,
+                max_prefix_steps=25,
+                execution_horizon=25,
+            ),
+        ),
+        data=LeRobotGenieG2GrippersDataConfig(
+            repo_id="duanzhiyu/genie_g2_dual_grippers_take_box_13_16d",
+            base_config=DataConfig(
+                lerobot_root="/data/duanzhiyu/openpi/data/lerobot/duanzhiyu/genie_g2_dual_grippers_take_box_13_16d",
+                prompt_from_task=True,
+            ),
+            default_prompt="Pick up the black box on the table with both hands, hold it briefly, then put the box down.",
+            extra_delta_transform=True,
+        ),
+        # RTC 训练使用 H=50、执行区间 s=25，并在 [0, 25] 内随机采样推理延迟 d，满足 d <= H - s。
+        weight_loader=weight_loaders.NoOpWeightLoader(),
+        pytorch_weight_path="/data/duanzhiyu/openpi/checkpoints/pi05_base",
+        num_train_steps=10_000,
+    ),
+    TrainConfig(
+        name="pi05_genie_g2_dual_grippers_finetune_rtc",
+        model=pi0_config.Pi0Config(
+            pi05=True,
+            rtc_training=pi0_config.RTCTrainingConfig(
+                enabled=True,
+                min_prefix_steps=0,
+                max_prefix_steps=25,
+                execution_horizon=25,
+            ),
+        ),
+        data=LeRobotGenieG2GrippersDataConfig(
+            repo_id="duanzhiyu/genie_g2_dual_grippers_take_box_13_16d",
+            base_config=DataConfig(
+                lerobot_root="/data/duanzhiyu/openpi/data/lerobot/duanzhiyu/genie_g2_dual_grippers_take_box_13_16d",
+                prompt_from_task=True,
+            ),
+            default_prompt="Pick up the black box on the table with both hands, hold it briefly, then put the box down.",
+            extra_delta_transform=True,
+        ),
+        # RTC 训练使用 H=50、执行区间 s=25，并在 [0, 25] 内随机采样推理延迟 d，满足 d <= H - s。
+        weight_loader=weight_loaders.NoOpWeightLoader(),
+        pytorch_weight_path="/data/duanzhiyu/openpi/checkpoints/pi05_base",
+        num_train_steps=10_000,
+    ),
+    TrainConfig(
+        name="pi05_lerobot_example_finetune",
+        model=pi0_config.Pi0Config(pi05=True),
+        data=LeRobotExampleDataConfig(
+            repo_id="example/lerobot_v3_task",
+            base_config=DataConfig(
+                lerobot_root="./data/lerobot/example/lerobot_v3_task",
+                prompt_from_task=True,
+            ),
+            default_prompt="Move the plate to the center and put the yellow stick into it.",
+            extra_delta_transform=True,
+        ),
+        # 本地 pi05_base 是 PyTorch safetensors 格式，使用 train_pytorch.py 时从这里加载。
+        weight_loader=weight_loaders.NoOpWeightLoader(),
+        pytorch_weight_path="./checkpoints/pi05_base",
+        num_train_steps=10_000,
+    ),
+    TrainConfig(
+        name="pi05_lerobot_example_finetune_rtc",
+        model=pi0_config.Pi0Config(
+            pi05=True,
+            rtc_training=pi0_config.RTCTrainingConfig(
+                enabled=True,
+                min_prefix_steps=0,
+                max_prefix_steps=25,
+                execution_horizon=25,
+            ),
+        ),
+        data=LeRobotExampleDataConfig(
+            repo_id="example/lerobot_v3_task",
+            assets=AssetsConfig(assets_dir="./assets/pi05_lerobot_example_finetune"),
+            base_config=DataConfig(
+                lerobot_root="./data/lerobot/example/lerobot_v3_task",
+                prompt_from_task=True,
+            ),
+            default_prompt="Move the plate to the center and put the yellow stick into it.",
+            extra_delta_transform=True,
+        ),
+        # RTC 训练使用 H=50、执行区间 s=25，并在 [0, 25] 内随机采样推理延迟 d。
+        weight_loader=weight_loaders.NoOpWeightLoader(),
+        pytorch_weight_path="./checkpoints/pi05_base",
+        num_train_steps=10_000,
+    ),
+    TrainConfig(
+        name="pi05_lerobot_example_recap_mem_rl_debug",
+        model=pi0_config.Pi0Config(
+            pi05=True,
+            rtc_training=pi0_config.RTCTrainingConfig(
+                enabled=True,
+                min_prefix_steps=0,
+                max_prefix_steps=25,
+                execution_horizon=25,
+            ),
+        ),
+        data=LeRobotExampleDataConfig(
+            repo_id="example/lerobot_v3_task",
+            assets=AssetsConfig(assets_dir="./assets/pi05_lerobot_example_finetune"),
+            base_config=DataConfig(
+                lerobot_root="./data/lerobot/example/lerobot_v3_task",
+                prompt_from_task=True,
+                sidecar=dzy_training.SidecarConfig(
+                    enabled=True,
+                    path="./data/sidecars/lerobot_example_recap.jsonl",
+                    append_memory_to_prompt=True,
+                ),
+            ),
+            default_prompt="Move the plate to the center and put the yellow stick into it.",
+            extra_delta_transform=True,
+        ),
+        rl_token=dzy_training.RLTokenConfig(
+            enabled=True,
+            positive_weight=1.25,
+            negative_weight=0.75,
+            intervention_weight=1.5,
+        ),
+        knowledge_insulation=dzy_training.KnowledgeInsulationConfig(
+            enabled=True,
+            freeze_vlm=True,
+            train_action_expert=True,
+            train_action_projections=True,
+        ),
+        weight_loader=weight_loaders.NoOpWeightLoader(),
+        pytorch_weight_path="./checkpoints/pi05_base",
+        batch_size=2,
+        num_train_steps=2,
+        wandb_enabled=False,
+    ),
 ]
 
 if len({config.name for config in _CONFIGS}) != len(_CONFIGS):

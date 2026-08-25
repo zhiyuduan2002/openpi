@@ -14,6 +14,7 @@ import torch
 import openpi.models.model as _model
 import openpi.training.config as _config
 from openpi.training.droid_rlds_dataset import DroidRldsDataset
+import openpi.training.dzy_training as _dzy_training
 import openpi.transforms as _transforms
 
 T_co = TypeVar("T_co", covariant=True)
@@ -137,9 +138,10 @@ def create_torch_dataset(
     if repo_id == "fake":
         return FakeDataset(model_config, num_samples=1024)
 
-    dataset_meta = lerobot_dataset.LeRobotDatasetMetadata(repo_id)
+    dataset_meta = lerobot_dataset.LeRobotDatasetMetadata(repo_id, root=data_config.lerobot_root)
     dataset = lerobot_dataset.LeRobotDataset(
         data_config.repo_id,
+        root=data_config.lerobot_root,
         delta_timestamps={
             key: [t / dataset_meta.fps for t in range(action_horizon)] for key in data_config.action_sequence_keys
         },
@@ -147,6 +149,13 @@ def create_torch_dataset(
 
     if data_config.prompt_from_task:
         dataset = TransformedDataset(dataset, [_transforms.PromptFromLeRobotTask(dataset_meta.tasks)])
+
+    if data_config.sidecar.enabled:
+        dataset = _dzy_training.SidecarDataset(
+            dataset,
+            _dzy_training.read_sidecar(data_config.sidecar.path),
+            include_text=data_config.sidecar.append_memory_to_prompt,
+        )
 
     return dataset
 
@@ -186,6 +195,7 @@ def transform_dataset(dataset: Dataset, data_config: _config.DataConfig, *, skip
             *data_config.repack_transforms.inputs,
             *data_config.data_transforms.inputs,
             _transforms.Normalize(norm_stats, use_quantiles=data_config.use_quantile_norm),
+            *([_dzy_training.AppendMemoryToPrompt()] if data_config.sidecar.append_memory_to_prompt else []),
             *data_config.model_transforms.inputs,
         ],
     )
@@ -537,4 +547,14 @@ class DataLoaderImpl(DataLoader):
 
     def __iter__(self):
         for batch in self._data_loader:
-            yield _model.Observation.from_dict(batch), batch["actions"]
+            metadata = {}
+            for key in list(batch.keys()):
+                if _dzy_training.is_dzy_key(key):
+                    value = batch.pop(key)
+                    if key in _dzy_training.NUMERIC_METADATA_KEYS:
+                        metadata[key] = value
+            observation = _model.Observation.from_dict(batch)
+            if metadata:
+                yield observation, batch["actions"], metadata
+            else:
+                yield observation, batch["actions"]
